@@ -65,6 +65,7 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
                 <div className="min-w-0 flex-1">
                   <Link href={`/product/${i.slug}`} className="line-clamp-2 text-sm font-semibold text-ink hover:text-primary">{i.name}</Link>
                   <p className="text-xs">{[i.size && `Size ${i.size}`, i.color, `Qty ${i.quantity}`].filter(Boolean).join(" · ")}</p>
+                  {i.stitch?.measurements && Object.keys(i.stitch.measurements).length > 0 && <p className="mt-0.5 text-xs text-primary">Custom stitching · {Object.entries(i.stitch.measurements).map(([k, v]) => `${k} ${v}"`).join(", ")}</p>}
                 </div>
                 <p className="text-sm font-bold text-ink">{formatPrice(i.price * i.quantity)}</p>
               </li>
@@ -73,9 +74,12 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
           <dl className="mt-3 space-y-2 border-t border-line pt-4 text-sm">
             <div className="flex justify-between"><dt>Subtotal</dt><dd className="font-medium text-ink">{formatPrice(order.subtotal)}</dd></div>
             {order.coupon && <div className="flex justify-between text-emerald-700"><dt>Coupon ({order.coupon.code})</dt><dd className="font-medium">{order.discount ? `−${formatPrice(order.discount)}` : "Free delivery"}</dd></div>}
+            {!!order.giftFee && <div className="flex justify-between"><dt>Gift wrap</dt><dd className="font-medium text-ink">{formatPrice(order.giftFee)}</dd></div>}
+            {!!order.stitchingFee && <div className="flex justify-between"><dt>Custom stitching</dt><dd className="font-medium text-ink">{formatPrice(order.stitchingFee)}</dd></div>}
             <div className="flex justify-between"><dt>Delivery</dt><dd className="font-medium text-ink">{order.shipping ? formatPrice(order.shipping) : "Free"}</dd></div>
             <div className="flex justify-between text-base"><dt className="font-semibold text-ink">Total</dt><dd className="font-bold text-ink">{formatPrice(order.total)}</dd></div>
           </dl>
+          {order.gift?.wrap && <p className="mt-3 rounded-xl bg-primary-faint px-4 py-3 text-sm">🎁 Gift order{order.gift.message ? <> — “{order.gift.message}”{order.gift.from ? ` — ${order.gift.from}` : ""}</> : ""}{order.gift.hidePrices ? " · prices hidden on the parcel invoice" : ""}</p>}
           <p className="mt-3"><PaymentBadge order={order} /></p>
           {(order.walletUsed ?? 0) > 0 && <p className="mt-2 text-sm">Paid from wallet: <strong className="text-ink">{formatPrice(order.walletUsed!)}</strong></p>}
           {adv && adv.status !== "pending" && <p className="mt-2 text-sm">{adv.status === "refunded" ? <>Advance of <strong className="text-ink">{formatPrice(adv.amount)}</strong> refunded.</> : <>Advance paid: <strong className="text-ink">{formatPrice(adv.amount)}</strong> · Pay <strong className="text-ink">{formatPrice(order.total - adv.amount)}</strong> on delivery.</>}</p>}

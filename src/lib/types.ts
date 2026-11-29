@@ -34,6 +34,9 @@ export interface Product {
   colors?: ColorOpt[];
   fabric?: string;
   washCare?: string;
+  careIcons?: string[]; // fabric / care icon keys (see lib/extras.ts)
+  customStitch?: boolean; // offers custom stitching (needs Store rules → Custom stitching on)
+  reorderLevel?: number; // low-stock alert level for this product
   sizeGuides?: string[]; // slugs of the size guides ticked for this product
   fit?: string;
   occasion?: string;
@@ -132,6 +135,8 @@ export interface OrderItem {
   art: Product["art"];
   returnable?: boolean;
   exchangeable?: boolean;
+  /** measurements the customer entered for custom stitching on this line */
+  stitch?: { measurements: Record<string, string>; note?: string };
 }
 
 export interface Tracking { carrier: string; number: string; url?: string; labelUrl?: string; shiprocketOrderId?: string }
@@ -167,6 +172,10 @@ export interface Order {
   discount?: number;
   coupon?: { code: string; title?: string };
   shipping: number;
+  /** gift options and the extra charges they added (both are included in `total`) */
+  gift?: { wrap: boolean; message?: string; from?: string; hidePrices: boolean };
+  giftFee?: number;
+  stitchingFee?: number;
   total: number;
   address: Address;
   payment: {

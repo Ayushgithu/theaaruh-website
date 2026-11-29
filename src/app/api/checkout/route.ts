@@ -13,7 +13,7 @@ export const POST = userRoute(async (req, _ctx, user) => {
   const v = checkoutSchema.parse(await readJson(req));
   const address = { ...v.address, phone: normalizePhone(v.address.phone), line2: v.address.line2 || undefined };
   if (user.guest && !v.email) throw new HttpError("Enter your email so we can send your order details.", 400);
-  const { order, razorpay } = await createOrderFromCart(user, address, v.method, { email: v.email, useWallet: v.useWallet, coupon: v.coupon });
+  const { order, razorpay } = await createOrderFromCart(user, address, v.method, { email: v.email, useWallet: v.useWallet, coupon: v.coupon, gift: v.gift, stitch: v.stitch });
 
   if (v.saveAddress && !user.guest) {
     // best effort: a failure to save the address must never fail the order

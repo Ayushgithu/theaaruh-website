@@ -23,6 +23,7 @@ import { ReviewsSection } from "@/components/site/reviews";
 import { Stars } from "@/components/site/stars";
 import { ShareButton } from "@/components/site/share-button";
 import { reviewPhotosEnabled } from "@/lib/cloudinary-review";
+import { CareIcons } from "@/components/ui/care-icons";
 import { SizeChartHashOpen, SizeChartStack } from "@/components/site/size-guide";
 
 export const dynamic = "force-dynamic";
@@ -108,13 +109,15 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
           <div className="mt-8 border-t border-line">
             <Accordion title="Description" open><p>{p.description}</p>
               {p.highlights.length > 0 && <ul className="mt-3 list-disc space-y-1 pl-5">{p.highlights.map((h) => <li key={h}>{h}</li>)}</ul>}</Accordion>
-            {(facts.length > 0 || p.washCare || Object.keys(p.specs).length > 0) && (
+            {(facts.length > 0 || p.washCare || (p.careIcons?.length ?? 0) > 0 || Object.keys(p.specs).length > 0) && (
               <Accordion title="Fabric & care">
+                {(p.careIcons?.length ?? 0) > 0 && <div className="mb-3"><CareIcons keys={p.careIcons!} /></div>}
                 {facts.length > 0 && <dl className="grid grid-cols-[7rem_1fr] gap-y-2">{facts.map(([k, v]) => <div key={k} className="contents"><dt className="font-medium text-ink">{k}</dt><dd>{v}</dd></div>)}</dl>}
                 {Object.entries(p.specs).map(([k, v]) => <p key={k} className="mt-2"><span className="font-medium text-ink">{k}:</span> {v}</p>)}
                 {p.washCare && <p className="mt-3 flex items-start gap-2"><Shirt className="mt-0.5 h-4 w-4 shrink-0 text-primary" /> {p.washCare}</p>}
               </Accordion>
             )}
+            {rules.stitching.enabled && p.customStitch && <p className="mt-4 flex items-start gap-2 rounded-xl bg-primary-faint px-4 py-3 text-sm"><Shirt className="mt-0.5 h-4 w-4 shrink-0 text-primary" /> Custom stitching available — add this to your bag and enter your measurements at checkout{rules.stitching.fee > 0 ? ` (+${formatPrice(rules.stitching.fee)})` : ""}.</p>}
             {sizeGuides.length > 0 && <Accordion title="Size chart" id="size-chart"><SizeChartStack guides={sizeGuides} /></Accordion>}
             <Accordion title="Delivery, returns & exchange"><p>Orders ship in 1–2 working days. {canReturn || canExchange ? `You can request ${[canReturn && "a return", canExchange && "an exchange"].filter(Boolean).join(" or ")} within ${Math.max(canReturn ? rules.returns.returnDays : 0, canExchange ? rules.returns.exchangeDays : 0)} days of delivery. ${rules.returns.note}` : "This item cannot be returned or exchanged."} See our <Link href="/policies/returns" className="font-semibold text-primary hover:underline">returns policy</Link>.</p></Accordion>
           </div>

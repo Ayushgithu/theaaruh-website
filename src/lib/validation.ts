@@ -160,6 +160,17 @@ export const checkoutSchema = z.object({
   saveAddress: z.object({ label: z.string().trim().min(1).max(20) }).optional(),
   useWallet: z.boolean().optional(),
   coupon: z.string().trim().max(30).optional(),
+  gift: z.object({
+    wrap: z.boolean().optional(),
+    message: z.string().trim().max(200).optional(),
+    from: z.string().trim().max(60).optional(),
+    hidePrices: z.boolean().optional(),
+  }).optional(),
+  // custom stitching: keyed by "productId|size|color"; the server decides who is allowed to have it
+  stitch: z.record(z.string().max(120), z.object({
+    measurements: z.record(z.string().max(30), z.union([z.string().max(10), z.number()])),
+    note: z.string().trim().max(200).optional(),
+  })).optional(),
 });
 
 export const savedAddressSchema = addressSchema.extend({ label: z.string().trim().min(1, "Give this address a name").max(20), isDefault: z.boolean().optional() });

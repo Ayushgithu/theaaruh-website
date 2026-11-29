@@ -5,7 +5,8 @@ import { OrderModel } from "@/models/Order";
 import { ProductModel } from "@/models/Product";
 import { UserModel } from "@/models/User";
 import { HttpError } from "./api-helpers";
-import { codStatus, computeTotals, estimateDelivery, pincodeListed } from "./rules";
+import { codStatus, computeTotals, estimateDelivery, extraFees, pincodeListed } from "./rules";
+import { cleanMeasurements, stitchKey } from "./extras";
 import { creditWallet, debitWallet } from "./wallet";
 import { getRules } from "./settings";
 import { checkoutParams, razorpay, razorpayConfigured } from "./razorpay";
@@ -14,6 +15,7 @@ import { getCartLines } from "./repo-shop";
 import { evaluateCoupon, findCoupon } from "./coupons";
 import { womenPart } from "./size-variant";
 import { customerCanCancel } from "./order-flow";
+import { invoiceOnConfirm, voidInvoiceForOrder } from "./invoice-store";
 import type { Address, CustomerUser, OrderStatus, PaymentMethod } from "./types";
 
 const PAYMENT_WINDOW_MS = 30 * 60_000;
@@ -101,7 +103,7 @@ async function WalletTxnLink(orderId: string, userId: string, orderNumber: strin
   try { await (await import("@/models/WalletTxn")).WalletTxnModel.updateOne({ user: userId, type: "order", order: { $exists: false } }, { $set: { order: orderId, note: `Order ${orderNumber}` } }, { sort: { createdAt: -1 } } as never); } catch { /* history only */ }
 }
 
-export async function createOrderFromCart(user: CustomerUser, address: Address, method: PaymentMethod, opts: { email?: string; useWallet?: boolean; coupon?: string } = {}) {
+export async function createOrderFromCart(user: CustomerUser, address: Address, method: PaymentMethod, opts: { email?: string; useWallet?: boolean; coupon?: string; gift?: { wrap?: boolean; message?: string; from?: string; hidePrices?: boolean }; stitch?: Record<string, { measurements: Record<string, string | number>; note?: string }> } = {}) {
   await releaseExpiredOrders();
   const rules = await getRules();
   if (pincodeListed(address.pincode, rules.blockedPincodes)) throw new HttpError("Sorry, we do not deliver to this pincode yet.", 400);
@@ -124,7 +126,24 @@ export async function createOrderFromCart(user: CustomerUser, address: Address, 
     if (r.freeShipping) shipping = 0;
     coupon = { code: c.code, title: c.title || c.code };
   }
-  const totals = { subtotal: base.subtotal, discount, shipping, total: base.subtotal - discount + shipping };
+  // custom stitching: only where the store AND the product allow it, and only with valid measurements
+  const stitchByLine = new Map<string, { measurements: Record<string, string>; note?: string }>();
+  if (rules.stitching.enabled && opts.stitch) {
+    for (const l of lines) {
+      const given = opts.stitch[stitchKey(l.productId, l.size, l.color)];
+      if (!given || !(l.product as any).customStitch) continue;
+      const measurements = cleanMeasurements(given.measurements, rules.stitching.fields);
+      if (!Object.keys(measurements).length) throw new HttpError(`Please enter valid measurements for "${l.product.name}" or remove custom stitching.`, 400);
+      stitchByLine.set(stitchKey(l.productId, l.size, l.color), { measurements, note: given.note?.trim() || undefined });
+    }
+  }
+  const stitchedUnits = lines.reduce((n, l) => n + (stitchByLine.has(stitchKey(l.productId, l.size, l.color)) ? l.quantity : 0), 0);
+  const giftWrap = !!(rules.gift.enabled && opts.gift?.wrap);
+  const { giftFee, stitchingFee } = extraFees(rules, { giftWrap, stitchedUnits });
+  const gift = giftWrap
+    ? { wrap: true, message: rules.gift.messageCard ? opts.gift?.message?.trim() || undefined : undefined, from: rules.gift.messageCard ? opts.gift?.from?.trim() || undefined : undefined, hidePrices: rules.gift.hidePrices && !!opts.gift?.hidePrices }
+    : undefined;
+  const totals = { subtotal: base.subtotal, discount, shipping, total: base.subtotal - discount + shipping + giftFee + stitchingFee };
   if (method === "cod") {
     const cod = codStatus(totals.total, address.pincode, rules);
     if (!cod.ok) throw new HttpError(cod.reason === "pincode" ? "Cash on Delivery is not available for your pincode. Please pay online." : cod.reason === "disabled" ? "Cash on Delivery is not available right now. Please pay online." : "Cash on Delivery is not available for this order value. Please pay online.", 400);
@@ -162,8 +181,9 @@ export async function createOrderFromCart(user: CustomerUser, address: Address, 
     orderNumber: makeOrderNumber(),
     user: user.id,
     customer: { name: user.guest ? address.name : user.name, email: opts.email || user.email, phone: user.phone || address.phone }, // Google sign-ups may not have a saved number
-    items: lines.map((l) => ({ product: l.productId, size: l.size, color: l.color, slug: l.product.slug, name: l.product.name, brand: l.product.brand, price: l.product.price, quantity: l.quantity, image: l.product.images?.[0], art: l.product.art, returnable: flags.get(l.productId)?.returnable ?? true, exchangeable: flags.get(l.productId)?.exchangeable ?? true })),
+    items: lines.map((l) => ({ product: l.productId, size: l.size, color: l.color, slug: l.product.slug, name: l.product.name, brand: l.product.brand, price: l.product.price, quantity: l.quantity, image: l.product.images?.[0], art: l.product.art, returnable: stitchByLine.has(stitchKey(l.productId, l.size, l.color)) ? false : flags.get(l.productId)?.returnable ?? true, exchangeable: stitchByLine.has(stitchKey(l.productId, l.size, l.color)) ? false : flags.get(l.productId)?.exchangeable ?? true, stitch: stitchByLine.get(stitchKey(l.productId, l.size, l.color)) })),
     ...totals,
+    gift, giftFee, stitchingFee,
     coupon,
     address,
     walletUsed, expectedBy: estimateDelivery(address.pincode, rules).to,
@@ -193,6 +213,7 @@ export async function createOrderFromCart(user: CustomerUser, address: Address, 
   } else {
     await removeLines(user.id, lines.map((l) => ({ product: l.productId, size: l.size, color: l.color })));
   }
+  if (!online) await invoiceOnConfirm(String(order._id)); // COD / wallet orders are confirmed right away
   if (walletUsed > 0) await WalletTxnLink(String(order._id), user.id, order.orderNumber);
 
   await UserModel.updateOne({ _id: user.id }, { $set: { lastAddress: address } });
@@ -213,7 +234,7 @@ export async function markOrderPaid(orderId: string, paymentId: string) {
     if (r.modifiedCount === 1) {
       const o: any = await OrderModel.findById(orderId).select("user items").lean();
       if (o) await removeLines(String(o.user), o.items ?? []);
-      return true;
+      await invoiceOnConfirm(orderId); return true;
     }
     return false;
   }
@@ -224,7 +245,7 @@ export async function markOrderPaid(orderId: string, paymentId: string) {
   if (res.modifiedCount === 1) {
     const o: any = await OrderModel.findById(orderId).select("user items").lean();
     if (o) await removeLines(String(o.user), o.items ?? []); // bought → leaves the cart (and the admin's Carts view)
-    return true;
+    await invoiceOnConfirm(orderId); return true;
   }
 
   // Paid after the order had already expired and its stock was released: try to take the stock again, else refund.
@@ -240,7 +261,7 @@ export async function markOrderPaid(orderId: string, paymentId: string) {
     late.timeline.push({ status: "confirmed", at: now, note: "Payment received after the payment window; stock was still available" });
     await late.save();
     await removeLines(String(late.user), late.items ?? []);
-    return true;
+    await invoiceOnConfirm(orderId); return true;
   } catch {
     await razorpay().payments.refund(paymentId, { amount: late.total * 100 }).catch((e: unknown) => console.error("[payment] late refund failed:", e));
     late.payment.status = "refunded";
@@ -291,5 +312,6 @@ export async function cancelOrder(orderId: string, opts: { by: "customer" | "adm
   await order.save();
   await releaseStock(String(order._id));
   await refundWalletPart(String(order._id), "Order cancelled", order.walletUsed ?? 0);
+  await voidInvoiceForOrder(String(order._id));
   return order;
 }

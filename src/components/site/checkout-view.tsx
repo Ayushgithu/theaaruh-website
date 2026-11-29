@@ -4,11 +4,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertTriangle, Banknote, Loader2, Lock, MapPin, ShieldCheck, Smartphone, Truck, User, Wallet } from "lucide-react";
+import { AlertTriangle, Banknote, Gift, Ruler, Loader2, Lock, MapPin, ShieldCheck, Smartphone, Truck, User, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { addressSchema, INDIAN_STATES } from "@/lib/validation";
-import { codStatus, deliveryText, estimateDelivery, pincodeListed } from "@/lib/rules";
+import { codStatus, deliveryText, estimateDelivery, extraFees, pincodeListed } from "@/lib/rules";
+import { stitchKey } from "@/lib/extras";
 import { postJson } from "@/lib/api";
 import { openRazorpay, type RzpParams } from "@/lib/razorpay-client";
 import { cn, formatPrice } from "@/lib/utils";
@@ -41,16 +42,27 @@ export function CheckoutView({ saved, addresses = [], onlineEnabled, wallet = 0 
   const [emailErr, setEmailErr] = React.useState("");
   const [saveAs, setSaveAs] = React.useState<string | null>(null);
   const [useWallet, setUseWallet] = React.useState(true);
+  const [giftOn, setGiftOn] = React.useState(false);
+  const [giftMsg, setGiftMsg] = React.useState("");
+  const [giftFrom, setGiftFrom] = React.useState("");
+  const [giftHide, setGiftHide] = React.useState(true);
+  // custom stitching, per bag line: key -> { on, measurements, note }
+  const [stitch, setStitch] = React.useState<Record<string, { on: boolean; m: Record<string, string>; note: string }>>({});
+  const setSt = (k: string, patch: Partial<{ on: boolean; m: Record<string, string>; note: string }>) => setStitch((p) => ({ ...p, [k]: { ...(p[k] ?? { on: false, m: {}, note: "" }), ...patch } }));
 
   const { register, handleSubmit, reset, watch, formState: { errors } } = useForm<Values>({ resolver: zodResolver(addressSchema), defaultValues: saved ?? EMPTY });
   React.useEffect(() => { if (user && !saved) reset({ ...EMPTY, name: user.guest ? "" : user.name, phone: user.phone }); }, [user, saved, reset]);
 
   const chosen = addresses.find((a) => a.id === picked);
   const pincode = chosen ? chosen.pincode : watch("pincode");
-  const cod = codStatus(t.total, pincode, rules);
+  const stitchLines = rules.stitching.enabled ? t.selected.filter((l) => (l.product as { customStitch?: boolean }).customStitch) : [];
+  const stitchedUnits = stitchLines.reduce((n, l) => n + (stitch[stitchKey(l.productId, l.size, l.color)]?.on ? l.quantity : 0), 0);
+  const fees = extraFees(rules, { giftWrap: giftOn, stitchedUnits });
+  const grand = t.total + fees.giftFee + fees.stitchingFee;
+  const cod = codStatus(grand, pincode, rules);
   const blocked = /^\d{6}$/.test(pincode ?? "") && pincodeListed(pincode, rules.blockedPincodes);
-  const walletUsed = useWallet && wallet > 0 ? Math.min(Math.floor(wallet), t.total) : 0;
-  const remaining = t.total - walletUsed;
+  const walletUsed = useWallet && wallet > 0 ? Math.min(Math.floor(wallet), grand) : 0;
+  const remaining = grand - walletUsed;
   const walletOnly = walletUsed > 0 && remaining === 0;
   const advance = rules.cod.advance > 0 && rules.cod.advance < remaining && onlineEnabled ? rules.cod.advance : 0;
   const eta = /^\d{6}$/.test(pincode ?? "") ? deliveryText(estimateDelivery(pincode, rules)) : null;
@@ -101,9 +113,18 @@ export function CheckoutView({ saved, addresses = [], onlineEnabled, wallet = 0 
     if (blocked) { toast.error("We do not deliver to this pincode yet"); return; }
     if (isGuest && !/^\S+@\S+\.\S+$/.test(email.trim())) { setEmailErr("Enter your email so we can send your order details"); return; }
     setEmailErr("");
+    const stitchPayload: Record<string, { measurements: Record<string, string>; note?: string }> = {};
+    for (const l of stitchLines) {
+      const k = stitchKey(l.productId, l.size, l.color);
+      const st = stitch[k];
+      if (!st?.on) continue;
+      const m = Object.fromEntries(Object.entries(st.m).filter(([, v]) => v.trim()));
+      if (!Object.keys(m).length) { toast.error(`Enter your measurements for "${l.product.name}"`, { description: "Or turn off custom stitching for this item." }); return; }
+      stitchPayload[k] = { measurements: m, note: st.note.trim() || undefined };
+    }
     setBusy(true);
     try {
-      const res = await postJson<CheckoutResponse>("/api/checkout", { address, method, email: isGuest ? email.trim() : undefined, saveAddress: !chosen && saveAs && !isGuest ? { label: saveAs } : undefined, useWallet: walletUsed > 0 ? true : undefined, coupon: t.coupon.applied?.code });
+      const res = await postJson<CheckoutResponse>("/api/checkout", { address, method, email: isGuest ? email.trim() : undefined, saveAddress: !chosen && saveAs && !isGuest ? { label: saveAs } : undefined, useWallet: walletUsed > 0 ? true : undefined, coupon: t.coupon.applied?.code, gift: giftOn ? { wrap: true, message: giftMsg.trim() || undefined, from: giftFrom.trim() || undefined, hidePrices: giftHide } : undefined, stitch: Object.keys(stitchPayload).length ? stitchPayload : undefined });
       if (!res.razorpay) { toast.success("Order placed", { description: `Order ${res.order.orderNumber}` }); await goToOrder(res.order.id); return; }
 
       await openRazorpay(res.razorpay, {
@@ -194,6 +215,52 @@ export function CheckoutView({ saved, addresses = [], onlineEnabled, wallet = 0 
           {blocked && <p role="alert" className="mt-4 flex items-start gap-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-medium text-red-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> Sorry, we do not deliver to pincode {pincode} yet.</p>}
         </section>
 
+        {(rules.gift.enabled || stitchLines.length > 0) && (
+          <section className="rounded-2xl border border-line bg-card p-5 shadow-card sm:p-6" aria-labelledby="extras">
+            <h2 id="extras" className="text-lg">Extras</h2>
+            {rules.gift.enabled && (
+              <div className={cn("mt-5 rounded-xl border p-4", giftOn ? "border-primary bg-primary-faint" : "border-line")}>
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input type="checkbox" checked={giftOn} onChange={(e) => setGiftOn(e.target.checked)} className="mt-1 h-4 w-4 accent-primary" />
+                  <span className="flex-1 text-sm"><span className="flex items-center gap-2 font-semibold text-ink"><Gift className="h-4 w-4 text-primary" /> This is a gift {rules.gift.wrapFee > 0 ? `(gift wrap +${formatPrice(rules.gift.wrapFee)})` : "(free gift wrap)"}</span><span className="mt-0.5 block">We wrap it nicely{rules.gift.messageCard ? " and add your message card" : ""}.</span></span>
+                </label>
+                {giftOn && (
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    {rules.gift.messageCard && (<>
+                      <Field label="Message on the card (optional)"><textarea value={giftMsg} onChange={(e) => setGiftMsg(e.target.value.slice(0, 200))} rows={3} className="w-full rounded-xl border border-line bg-card px-3 py-2 text-sm" placeholder="Happy birthday! …" /></Field>
+                      <Field label="From (optional)"><Input value={giftFrom} onChange={(e) => setGiftFrom(e.target.value.slice(0, 60))} placeholder="Your name" /></Field>
+                    </>)}
+                    {rules.gift.hidePrices && <label className="flex cursor-pointer items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={giftHide} onChange={(e) => setGiftHide(e.target.checked)} className="h-4 w-4 accent-primary" /> Hide prices on the invoice inside the parcel</label>}
+                  </div>
+                )}
+              </div>
+            )}
+            {stitchLines.map((l) => {
+              const k = stitchKey(l.productId, l.size, l.color);
+              const st = stitch[k] ?? { on: false, m: {}, note: "" };
+              return (
+                <div key={k} className={cn("mt-4 rounded-xl border p-4", st.on ? "border-primary bg-primary-faint" : "border-line")}>
+                  <label className="flex cursor-pointer items-start gap-3">
+                    <input type="checkbox" checked={st.on} onChange={(e) => setSt(k, { on: e.target.checked })} className="mt-1 h-4 w-4 accent-primary" />
+                    <span className="flex-1 text-sm"><span className="flex items-center gap-2 font-semibold text-ink"><Ruler className="h-4 w-4 text-primary" /> Stitch “{l.product.name}” to my measurements</span><span className="mt-0.5 block">{rules.stitching.fee > 0 ? `+${formatPrice(rules.stitching.fee)} per piece` : "No extra charge"}{rules.stitching.extraDays > 0 ? ` · adds about ${rules.stitching.extraDays} days` : ""}</span></span>
+                  </label>
+                  {st.on && (
+                    <div className="mt-4">
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                        {rules.stitching.fields.map((f) => (
+                          <Field key={f} label={`${f} (in)`}><Input inputMode="decimal" value={st.m[f] ?? ""} onChange={(e) => setSt(k, { m: { ...st.m, [f]: e.target.value } })} placeholder="e.g. 36" /></Field>
+                        ))}
+                      </div>
+                      <div className="mt-3"><Field label="Note for the tailor (optional)"><Input value={st.note} onChange={(e) => setSt(k, { note: e.target.value.slice(0, 200) })} /></Field></div>
+                      {rules.stitching.note && <p className="mt-2 text-xs">{rules.stitching.note}</p>}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        )}
+
         <section className="rounded-2xl border border-line bg-card p-5 shadow-card sm:p-6" aria-labelledby="pay">
           <h2 id="pay" className="text-lg">2. Payment</h2>
           {wallet > 0 && (
@@ -242,6 +309,8 @@ export function CheckoutView({ saved, addresses = [], onlineEnabled, wallet = 0 
           <div className="flex justify-between"><dt>Subtotal</dt><dd className="font-medium text-ink">{formatPrice(t.subtotal)}</dd></div>
           {t.coupon.applied && <div className="flex justify-between text-emerald-700"><dt>Coupon ({t.coupon.applied.code})</dt><dd className="font-medium">{t.discount > 0 ? `−${formatPrice(t.discount)}` : "Free delivery"}</dd></div>}
           <div className="flex justify-between"><dt>Delivery</dt><dd className="font-medium text-ink">{t.shipping === 0 ? "Free" : formatPrice(t.shipping)}</dd></div>
+          {fees.giftFee > 0 && <div className="flex justify-between"><dt>Gift wrap</dt><dd className="font-medium text-ink">{formatPrice(fees.giftFee)}</dd></div>}
+          {fees.stitchingFee > 0 && <div className="flex justify-between"><dt>Custom stitching</dt><dd className="font-medium text-ink">{formatPrice(fees.stitchingFee)}</dd></div>}
           {walletUsed > 0 && <div className="flex justify-between text-emerald-700"><dt>Wallet credit</dt><dd className="font-medium">−{formatPrice(walletUsed)}</dd></div>}
           <div className="flex justify-between border-t border-line pt-3 text-base"><dt className="font-semibold text-ink">{walletUsed > 0 ? "To pay" : "Total"}</dt><dd className="font-bold text-ink">{formatPrice(remaining)}</dd></div>
           {pay === "cod" && !walletOnly && advance > 0 && <div className="flex justify-between text-xs"><dt>Pay on delivery</dt><dd className="font-medium text-ink">{formatPrice(remaining - advance)}</dd></div>}
